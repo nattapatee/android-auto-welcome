@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.autowelcome.audio.BuiltInSounds
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -113,15 +114,17 @@ class AppPreferences(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val sounds = decodeSounds(prefs[Keys.SOUNDS_JSON])
-        val validUris = sounds.mapTo(HashSet()) { it.uri }
+        val userUris = sounds.mapTo(HashSet()) { it.uri }
+        // A stored URI is usable when it is one of the user's files or a built-in sound.
+        val isValid: (String) -> Boolean = { it in userUris || BuiltInSounds.isBuiltIn(it) }
         val audioModeName = prefs[Keys.AUDIO_MODE]
         val audioMode = AudioStreamMode.entries.firstOrNull { it.name == audioModeName }
             ?: AudioStreamMode.NAVIGATION_GUIDANCE
-        val selectedUri = prefs[Keys.SELECTED_SOUND_URI]?.takeIf { it in validUris }
+        val selectedUri = prefs[Keys.SELECTED_SOUND_URI]?.takeIf(isValid)
             ?: sounds.firstOrNull()?.uri
 
         val carProfiles = decodeCarProfiles(prefs[Keys.CAR_PROFILES_JSON])
-            .filter { it.soundUri in validUris }
+            .filter { isValid(it.soundUri) }
 
         AppSettings(
             monitoringEnabled = prefs[Keys.MONITORING_ENABLED] ?: false,
@@ -134,13 +137,13 @@ class AppPreferences(private val context: Context) {
             sounds = sounds,
             selectedSoundUri = selectedUri,
             bootSfxEnabled = prefs[Keys.BOOT_SFX_ENABLED] ?: false,
-            bootSfxUri = prefs[Keys.BOOT_SFX_URI]?.takeIf { it in validUris },
+            bootSfxUri = prefs[Keys.BOOT_SFX_URI]?.takeIf(isValid),
             shutdownSoundEnabled = prefs[Keys.SHUTDOWN_SOUND_ENABLED] ?: false,
-            shutdownSoundUri = prefs[Keys.SHUTDOWN_SOUND_URI]?.takeIf { it in validUris },
+            shutdownSoundUri = prefs[Keys.SHUTDOWN_SOUND_URI]?.takeIf(isValid),
             timeOfDayEnabled = prefs[Keys.TIME_OF_DAY_ENABLED] ?: false,
-            morningSoundUri = prefs[Keys.MORNING_SOUND_URI]?.takeIf { it in validUris },
-            afternoonSoundUri = prefs[Keys.AFTERNOON_SOUND_URI]?.takeIf { it in validUris },
-            nightSoundUri = prefs[Keys.NIGHT_SOUND_URI]?.takeIf { it in validUris },
+            morningSoundUri = prefs[Keys.MORNING_SOUND_URI]?.takeIf(isValid),
+            afternoonSoundUri = prefs[Keys.AFTERNOON_SOUND_URI]?.takeIf(isValid),
+            nightSoundUri = prefs[Keys.NIGHT_SOUND_URI]?.takeIf(isValid),
             ttsBriefingEnabled = prefs[Keys.TTS_BRIEFING_ENABLED] ?: false,
             ttsTemplate = prefs[Keys.TTS_TEMPLATE]
                 ?: "Battery at {battery} percent. All systems green.",
@@ -148,7 +151,7 @@ class AppPreferences(private val context: Context) {
             ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.6f, 1.5f),
             lowBatteryWarningEnabled = prefs[Keys.LOW_BATTERY_WARNING_ENABLED] ?: true,
             lowBatteryThreshold = (prefs[Keys.LOW_BATTERY_THRESHOLD] ?: 20).coerceIn(10, 35),
-            lowBatterySoundUri = prefs[Keys.LOW_BATTERY_SOUND_URI]?.takeIf { it in validUris },
+            lowBatterySoundUri = prefs[Keys.LOW_BATTERY_SOUND_URI]?.takeIf(isValid),
             skipDuringCall = prefs[Keys.SKIP_DURING_CALL] ?: true,
             autoResumeMedia = prefs[Keys.AUTO_RESUME_MEDIA] ?: false,
             carProfiles = carProfiles,
@@ -277,7 +280,9 @@ class AppPreferences(private val context: Context) {
             }
             prefs[Keys.SOUNDS_JSON] = encodeSounds(current)
             val currentSelected = prefs[Keys.SELECTED_SOUND_URI]
-            if (currentSelected == null || current.none { it.uri == currentSelected }) {
+            val keepCurrent = currentSelected != null &&
+                (BuiltInSounds.isBuiltIn(currentSelected) || current.any { it.uri == currentSelected })
+            if (!keepCurrent) {
                 prefs[Keys.SELECTED_SOUND_URI] = current.first().uri
             }
         }

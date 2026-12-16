@@ -24,11 +24,11 @@ import com.autowelcome.MainActivity
 import com.autowelcome.R
 import com.autowelcome.audio.AudioSource
 import com.autowelcome.audio.WelcomeAudioPlayer
+import com.autowelcome.audio.WelcomeSequence
 import com.autowelcome.audio.WelcomeTtsSpeaker
 import com.autowelcome.car.CarContextHelper
 import com.autowelcome.data.AppPreferences
 import com.autowelcome.data.AppSettings
-import com.autowelcome.data.TimeSlot
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -200,15 +200,12 @@ class AutoWelcomeService : LifecycleService() {
                 _isAudioPlaying.value = true
 
                 if (isLowBattery) {
-                    val warningSource = settings.lowBatterySoundUri?.let { AudioSource.ContentUri(it) }
-                        ?: AudioSource.RawRes(R.raw.default_warning_chime)
-                    val warningName = findSoundName(settings, settings.lowBatterySoundUri)
-                        ?: "Default Warning Chime"
-                    appendBootLog("[WARN] ALERT: $warningName")
+                    val warning = WelcomeSequence.lowBattery(settings)
+                    appendBootLog("[WARN] ALERT: ${warning.label}")
                     _lastEventText.value = "${timestamp()} Low battery alert (${battery.levelPercent}%)"
 
                     val result = audioPlayer.playSequenceAndAwait(
-                        sources = listOf(warningSource),
+                        sources = warning.sources,
                         volume = settings.volume,
                         audioMode = settings.audioMode,
                     )
@@ -226,7 +223,7 @@ class AutoWelcomeService : LifecycleService() {
                         )
                     }
                 } else {
-                    val (sources, label) = resolveNormalSequence(settings)
+                    val (sources, label) = resolveWelcomeSequence(settings)
                     appendBootLog("[OK] AUDIO ROUTING READY")
                     appendBootLog("[OK] SYSTEM ALL GREEN")
                     _lastEventText.value = "${timestamp()} Playing: $label"
@@ -284,15 +281,13 @@ class AutoWelcomeService : LifecycleService() {
             appendBootLog("[OK] LINK TERMINATED")
             appendBootLog("[OK] SYSTEM SHUTTING DOWN")
 
-            val source = settings.shutdownSoundUri?.let { AudioSource.ContentUri(it) }
-                ?: AudioSource.RawRes(R.raw.default_shutdown_chime)
-            val label = findSoundName(settings, settings.shutdownSoundUri) ?: "Default Shutdown Chime"
-            _lastEventText.value = "${timestamp()} Shutdown: $label"
+            val shutdown = WelcomeSequence.shutdown(settings)
+            _lastEventText.value = "${timestamp()} Shutdown: ${shutdown.label}"
 
             try {
                 _isAudioPlaying.value = true
                 audioPlayer.playSequenceAndAwait(
-                    sources = listOf(source),
+                    sources = shutdown.sources,
                     volume = settings.volume,
                     audioMode = settings.audioMode,
                 )
@@ -302,82 +297,17 @@ class AutoWelcomeService : LifecycleService() {
         }
     }
 
-    private suspend fun resolveNormalSequence(settings: AppSettings): Pair<List<AudioSource>, String> {
-        val sources = mutableListOf<AudioSource>()
-        var bootSource: AudioSource? = null
-
-        if (settings.bootSfxEnabled) {
-            bootSource = settings.bootSfxUri?.let { AudioSource.ContentUri(it) }
-                ?: AudioSource.RawRes(R.raw.default_scifi_chime)
-            sources.add(bootSource)
-            appendBootLog("[OK] BOOT SFX ARMED")
-        }
-
+    private suspend fun resolveWelcomeSequence(settings: AppSettings): Pair<List<AudioSource>, String> {
         val connectedBt = connectedAclAddresses.toSet() +
             CarContextHelper.getConnectedAudioBluetoothAddresses(this@AutoWelcomeService)
         val matchedCar = settings.carProfiles.firstOrNull { it.deviceAddress in connectedBt }
-
-        val timeSlotUri = if (settings.timeOfDayEnabled) {
-            when (CarContextHelper.currentTimeSlot()) {
-                TimeSlot.MORNING -> settings.morningSoundUri
-                TimeSlot.AFTERNOON -> settings.afternoonSoundUri
-                TimeSlot.NIGHT -> settings.nightSoundUri
-            }
-        } else {
-            null
-        }
-
-        val mainUri: String?
-        val mainLabel: String
-
-        when {
-            matchedCar != null -> {
-                mainUri = matchedCar.soundUri
-                mainLabel = findSoundName(settings, matchedCar.soundUri) ?: matchedCar.deviceName
-                appendBootLog("[OK] CAR PROFILE: ${matchedCar.deviceName}")
-            }
-
-            timeSlotUri != null -> {
-                mainUri = timeSlotUri
-                val slot = CarContextHelper.currentTimeSlot()
-                mainLabel = findSoundName(settings, timeSlotUri) ?: slot.label
-                appendBootLog("[OK] TIME SLOT: ${slot.label.uppercase(Locale.US)}")
-            }
-
-            settings.sounds.isNotEmpty() -> {
-                val item = if (settings.randomMode) {
-                    settings.sounds.random()
-                } else {
-                    settings.sounds.firstOrNull { it.uri == settings.selectedSoundUri }
-                        ?: settings.sounds.first()
-                }
-                mainUri = item.uri
-                mainLabel = item.name
-            }
-
-            else -> {
-                mainUri = null
-                mainLabel = "Default Sci-Fi Chime"
-            }
-        }
-
-        val mainSource: AudioSource = mainUri?.let { AudioSource.ContentUri(it) }
-            ?: AudioSource.RawRes(R.raw.default_scifi_chime)
-
-        val duplicateDefault = bootSource is AudioSource.RawRes &&
-            mainSource is AudioSource.RawRes &&
-            bootSource.resId == mainSource.resId
-
-        if (!duplicateDefault) {
-            sources.add(mainSource)
-        }
-
-        return sources to mainLabel
-    }
-
-    private fun findSoundName(settings: AppSettings, uri: String?): String? {
-        if (uri == null) return null
-        return settings.sounds.firstOrNull { it.uri == uri }?.name
+        val plan = WelcomeSequence.welcome(
+            settings = settings,
+            timeSlot = CarContextHelper.currentTimeSlot(),
+            matchedCar = matchedCar,
+        )
+        plan.logLines.forEach(::appendBootLog)
+        return plan.sources to plan.label
     }
 
     private fun appendBootLog(line: String) {
